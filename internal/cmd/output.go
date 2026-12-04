@@ -93,6 +93,10 @@ func renderError(env Env, g *globals, err error) {
 		if errors.As(err, &applyErr) && applyErr.Plan != nil {
 			doc["target"] = applyErr.Plan
 		}
+		var refusedErr *importer.RefusedError
+		if errors.As(err, &refusedErr) && refusedErr.Plan != nil {
+			doc["target"] = refusedErr.Plan
+		}
 		printJSON(env.Out, doc)
 		return
 	}
@@ -155,6 +159,8 @@ func errorCode(err error) string {
 		return "drift"
 	case errors.As(err, new(*importer.LimitError)):
 		return "plan_limit_reached"
+	case errors.As(err, new(*importer.RefusedError)):
+		return "flag_policy_violation"
 	case errors.As(err, new(importer.OptionError)):
 		return "usage"
 	case errors.As(err, new(sourceKeyError)):

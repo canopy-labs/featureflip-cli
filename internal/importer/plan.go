@@ -28,6 +28,8 @@ type ApplyOptions struct {
 	// BreakFreeze sends X-Freeze-Override: true on every write, so an Owner or
 	// Admin can import into an environment a change freeze covers.
 	BreakFreeze bool
+	// CreateOptions are sent with every flag the import creates.
+	CreateOptions
 }
 
 // Action is what the import does with one item.
@@ -47,6 +49,9 @@ const (
 	// ActBlocked: the translation report blocks it, or it needs a segment
 	// that isn't being written.
 	ActBlocked Action = "blocked"
+	// ActRefused: the project's flag policy refuses to create it, as
+	// predicted while planning or as the server answered.
+	ActRefused Action = "refused"
 )
 
 // Step is one item of a plan.
@@ -58,6 +63,8 @@ type Step struct {
 	Why string `json:"why,omitempty"`
 	// Environments are the environments an update writes, or that differ.
 	Environments []string `json:"environments,omitempty"`
+	// Violations are the flag-policy rules a refused flag breaks.
+	Violations []Violation `json:"violations,omitempty"`
 	// Done is true once every write of the step has succeeded.
 	Done bool `json:"done"`
 	// Created is true once a flag the step creates exists in Featureflip,
@@ -85,6 +92,9 @@ type Plan struct {
 	FlagsInProject int    `json:"flagsInProject"`
 	FlagCap        *int   `json:"flagCap,omitempty"`
 	PlanName       string `json:"plan"`
+	// PolicyUnchecked says which part of the project's flag policy couldn't
+	// be checked before writing; the server checks it on each create.
+	PolicyUnchecked string `json:"policyUnchecked,omitempty"`
 
 	opts   ApplyOptions
 	source string
@@ -127,6 +137,18 @@ func (e *LimitError) Error() string {
 }
 func (*LimitError) ExitCode() int { return exitcode.Rejected }
 
+// RefusedError means the project's flag policy refused to create some flags.
+// Everything else in the plan was written.
+type RefusedError struct {
+	Plan *Plan
+	Keys []string
+}
+
+func (e *RefusedError) Error() string {
+	return fmt.Sprintf("the project's flag policy refused %d flag(s): %s", len(e.Keys), strings.Join(e.Keys, ", "))
+}
+func (*RefusedError) ExitCode() int { return exitcode.Rejected }
+
 // BuildPlan reads the target project and decides what the import does with
 // each translated item. It only reads.
 func BuildPlan(ctx context.Context, c *api.Client, res *Result, opts ApplyOptions) (*Plan, error) {
@@ -158,6 +180,11 @@ func BuildPlan(ctx context.Context, c *api.Client, res *Result, opts ApplyOption
 	p.PlanName = org.Plan
 	if org.Limits != nil {
 		p.FlagCap = org.Limits.FlagsPerProject
+	}
+
+	policy, err := ReadPolicy(ctx, c, opts.Org, opts.Project)
+	if err != nil {
+		return nil, err
 	}
 
 	flags, err := api.ListAll[api.FlagListItem](ctx, c, append(projectPath, "flags"), nil)
@@ -231,6 +258,21 @@ func BuildPlan(ctx context.Context, c *api.Client, res *Result, opts ApplyOption
 		}
 	}
 	blockOnPrerequisites(p.Steps)
+	// Check the policy only on the flags still to be created: a blocked flag
+	// stays blocked whatever its key. Then block what depends on a refusal.
+	for _, st := range p.Steps {
+		if st.Kind != KindFlag || st.Action != ActCreate {
+			continue
+		}
+		vs, unchecked := policy.Check(st.flag, opts.CreateOptions)
+		if p.PolicyUnchecked == "" {
+			p.PolicyUnchecked = unchecked
+		}
+		if len(vs) > 0 {
+			st.Action, st.Why, st.Violations = ActRefused, "the project's flag policy refuses it", vs
+		}
+	}
+	blockOnPrerequisites(p.Steps)
 	if err := orderByPrerequisites(p); err != nil {
 		return nil, err
 	}
@@ -249,7 +291,7 @@ func blockOnPrerequisites(steps []*Step) {
 	for changed := true; changed; {
 		changed = false
 		for _, st := range steps {
-			if st.Kind != KindFlag || st.Action == ActBlocked || st.Action == ActConflict {
+			if st.Kind != KindFlag || st.Done || st.Action == ActBlocked || st.Action == ActConflict || st.Action == ActRefused {
 				continue
 			}
 			if key, why := unavailablePrerequisite(st.flag, flags); key != "" {
@@ -271,6 +313,8 @@ func unavailablePrerequisite(f *Flag, flags map[string]*Step) (key, why string) 
 				return pr.Flag, "is blocked"
 			case st.Action == ActConflict:
 				return pr.Flag, "is in conflict"
+			case st.Action == ActRefused:
+				return pr.Flag, "is refused by the project's flag policy"
 			}
 		}
 	}

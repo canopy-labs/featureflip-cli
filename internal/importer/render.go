@@ -60,6 +60,8 @@ type Document struct {
 	Project    *Project `json:"project"`
 	// Target is what --apply did to the Featureflip project.
 	Target *Plan `json:"target,omitempty"`
+	// Policy is the dry run's check against the target's flag policy.
+	Policy *PolicyReport `json:"policy,omitempty"`
 }
 
 func (res *Result) Document() Document {
@@ -75,6 +77,7 @@ func (res *Result) Document() Document {
 		Attributes: res.Project.Attributes(),
 		Issues:     issues,
 		Project:    res.Project,
+		Policy:     res.Policy,
 	}
 }
 
@@ -92,6 +95,9 @@ func (res *Result) RenderText(w io.Writer) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s import: dry run, nothing was written.\n\n", res.Source)
 	res.renderReport(&b)
+	if res.Policy != nil {
+		res.Policy.render(&b)
+	}
 	_, err := io.WriteString(w, b.String())
 	return err
 }
@@ -126,6 +132,10 @@ func (res *Result) RenderApplied(w io.Writer, plan *Plan) error {
 			b.WriteString(line)
 		}
 	}
+	renderRefused(&b, plan.Steps)
+	if plan.PolicyUnchecked != "" {
+		fmt.Fprintf(&b, "\nNot checked before writing: %s.\n", plan.PolicyUnchecked)
+	}
 	for _, st := range plan.Steps {
 		if st.Created && !st.Done {
 			fmt.Fprintf(&b, "\nflag %s was created but not fully configured. Re-run the import with --overwrite to finish it;\n"+
@@ -142,6 +152,33 @@ func (res *Result) RenderApplied(w io.Writer, plan *Plan) error {
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// renderRefused lists each flag the project's flag policy refused, with every
+// rule it breaks, and the flags left unwritten because they depend on one.
+func renderRefused(b *strings.Builder, steps []*Step) {
+	var refused []*Step
+	for _, st := range steps {
+		if st.Action == ActRefused {
+			refused = append(refused, st)
+		}
+	}
+	if len(refused) == 0 {
+		return
+	}
+	b.WriteString("\nRefused by the flag policy\n")
+	for _, st := range refused {
+		for _, v := range st.Violations {
+			fmt.Fprintf(b, "  flag %s: %s\n", st.Key, v.Message)
+		}
+	}
+	for _, st := range steps {
+		if st.Action == ActBlocked && strings.Contains(st.Why, "refused by the project's flag policy") {
+			fmt.Fprintf(b, "  flag %s: not written, because %s\n", st.Key, st.Why)
+		}
+	}
+	b.WriteString("  Keys are never rewritten: rename the flag at the source or relax the policy. Pass --owner,\n" +
+		"  --expires-in, --permanent or --tag to give every created flag what the policy requires.\n")
 }
 
 func plural(k Kind) string {
@@ -165,6 +202,7 @@ func outcomeCounts(plan *Plan, kind Kind) string {
 		{"not written (stopped at an error)", func(s *Step) bool { return s.writes() && !s.Done && !s.Created }},
 		{"left untouched", func(s *Step) bool { return s.Action == ActDiffers || s.Action == ActConflict }},
 		{"blocked", func(s *Step) bool { return s.Action == ActBlocked }},
+		{"refused by the flag policy", func(s *Step) bool { return s.Action == ActRefused }},
 	}
 	var parts []string
 	for _, o := range order {

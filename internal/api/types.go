@@ -37,6 +37,34 @@ type Project struct {
 	ID   string `json:"id"`
 	Key  string `json:"key"`
 	Name string `json:"name"`
+	// DefaultFlagLifetimeDays gives a created flag an expiry when it is sent
+	// none; nil means the project has no default lifetime.
+	DefaultFlagLifetimeDays *int `json:"defaultFlagLifetimeDays,omitempty"`
+	// FlagPolicy is nil when the project has none.
+	FlagPolicy *FlagPolicy `json:"flagPolicy,omitempty"`
+}
+
+// FlagPolicy is a project's key convention and the metadata its new flags
+// must carry.
+type FlagPolicy struct {
+	Separator          string   `json:"separator"` // Any, Hyphen or Underscore
+	Prefixes           []string `json:"prefixes"`
+	Pattern            *string  `json:"pattern"`
+	PatternExample     *string  `json:"patternExample"`
+	PatternHelp        *string  `json:"patternHelp"`
+	RequireDescription bool     `json:"requireDescription"`
+	RequireOwner       bool     `json:"requireOwner"`
+	RequireExpiry      bool     `json:"requireExpiry"`
+	RequireTags        bool     `json:"requireTags"`
+	// AllowedTags is nil when any tag is allowed.
+	AllowedTags []string `json:"allowedTags"`
+}
+
+// PolicyViolation is one flag-policy rule a write broke.
+type PolicyViolation struct {
+	Rule    string `json:"rule"`
+	Field   string `json:"field"`
+	Message string `json:"message"`
 }
 
 type Environment struct {
@@ -202,6 +230,9 @@ type CreateFlagRequest struct {
 	Tags              []string           `json:"tags,omitempty"`
 	InitialVariations []InitialVariation `json:"initialVariations,omitempty"`
 	ClientSideVisible bool               `json:"clientSideVisible"`
+	ExpiresAtUtc      *string            `json:"expiresAtUtc,omitempty"`
+	OwnerEmail        *string            `json:"ownerEmail,omitempty"`
+	IsPermanent       bool               `json:"isPermanent,omitempty"`
 }
 
 type ToggleRequest struct {

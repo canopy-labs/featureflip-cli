@@ -121,7 +121,7 @@ production   off
 | `environments list` | Environments in the project, with their change guards |
 | `segments list` | Segments in the project |
 | `generate types` | TypeScript types for the project's flags (`--out`, `--check`) |
-| `import statsig` | Translate a Statsig project and report what would import (`--env-map`). Writes nothing unless `--apply` (`--overwrite`, `--carry-state`, `--client-side`, `--reason`, `--break-freeze`) |
+| `import statsig` | Translate a Statsig project and report what would import (`--env-map`). Writes nothing unless `--apply` (`--overwrite`, `--carry-state`, `--client-side`, `--reason`, `--break-freeze`). `--owner`, `--expires-in`, `--permanent` and `--tag` go on every created flag |
 | `import launchdarkly` | Translate a LaunchDarkly project (`--ld-project`) and report what would import. Same options as `import statsig` |
 | `whoami` | Who the token acts as |
 | `login` / `logout` | Save or remove a token on this machine |
@@ -152,7 +152,7 @@ Exit codes:
 | 2 | Usage: bad arguments, a missing `--reason`, an ambiguous organization or project |
 | 3 | Authentication: no token, or the token was refused |
 | 4 | Not found |
-| 5 | The API rejected the change, e.g. a plan limit or a validation error |
+| 5 | The API rejected the change, e.g. a plan limit, a validation error or a flag policy that refused an imported flag |
 | 6 | Confirmation was declined, or required without `--yes` |
 | 7 | `generate types --check` found the file out of date |
 | 8 | A change freeze covers the environment |
@@ -190,7 +190,7 @@ featureflip generate types --out src/flags.ts --check
 STATSIG_CONSOLE_API_KEY=console-... featureflip import statsig
 ```
 
-This reads a Statsig project through the Statsig Console API and prints what would be imported. Each feature gate becomes a boolean flag, each dynamic config becomes a JSON flag, and each segment comes across too. The run is read-only on both sides, so it needs no Featureflip token. A read-only Console API key is enough.
+This reads a Statsig project through the Statsig Console API and prints what would be imported. Each feature gate becomes a boolean flag, each dynamic config becomes a JSON flag, and each segment comes across too. The run is read-only on both sides, so it needs no Featureflip token. A read-only Console API key is enough. With a token it also checks the target project's flag policy (see [Flag policies](#flag-policies)).
 
 The report sorts every item three ways:
 
@@ -225,7 +225,19 @@ Imported flags arrive off. `--carry-state` turns each one on in the environments
 
 Before it asks you to confirm anything or writes anything, the import stops when the flags to create would take the project past the plan's flag cap (exit code 5). Like `flags on`, it asks you to type the key of each environment that requires confirmation where it would change live flags (turning one on, or changing an existing one), or takes `--yes`. Creating flags that stay off needs no confirmation.
 
-It stops at the first write the API refuses and says which item it was writing. When the flag itself was created before the failure, the summary says it was created but not fully configured. With `--json`, the error document carries the same `target` a finished import prints, where that flag reads `"created": true, "done": false`. If a change freeze covers a write, the import stops with exit code 8 and names the freeze. An Owner or Admin can break it for every write of the import with `--break-freeze --reason "<why>"`. Re-running is safe: finished items read as unchanged, and a flag left half written reads as differing, which `--overwrite` finishes. It waits out the API's rate limit, printing each wait; Ctrl-C ends a wait at once. Every write except the flag create itself records the change reason "Imported from Statsig with featureflip import", or the one you pass with `--reason`.
+It stops at the first write the API refuses and says which item it was writing, except a flag the project's flag policy refuses (below). When the flag itself was created before the failure, the summary says it was created but not fully configured. With `--json`, the error document carries the same `target` a finished import prints, where that flag reads `"created": true, "done": false`. If a change freeze covers a write, the import stops with exit code 8 and names the freeze. An Owner or Admin can break it for every write of the import with `--break-freeze --reason "<why>"`. Re-running is safe: finished items read as unchanged, and a flag left half written reads as differing, which `--overwrite` finishes. It waits out the API's rate limit, printing each wait; Ctrl-C ends a wait at once. Every write except the flag create itself records the change reason "Imported from Statsig with featureflip import", or the one you pass with `--reason`.
+
+### Flag policies
+
+A project's [flag policy](https://featureflip.io/docs/guides/flag-policies/) can refuse a created flag: a key that breaks its naming convention, or a flag without a description, owner, expiry or tag it requires. With a Featureflip token, the dry run reads the target project's policy and lists each flag it would refuse and why, after resolving the organization and project the usual way. Without a token, or when the project can't be read, it says the policy wasn't checked and exits 0 as before.
+
+These options apply to every flag the import creates, in a dry run as well as with `--apply`:
+
+- `--owner <email>`: the owner. A member's token owns what it creates by default; a service token creates flags with no owner unless you pass it.
+- `--expires-in <days>`: an expiry that many days from now. `--permanent` marks the flags as never expiring instead; the two can't be combined.
+- `--tag <tag>`: a tag added to the source's tags. Repeatable.
+
+Keys are never rewritten. `--apply` skips each refused flag, and every flag that depends on one through a prerequisite, writes the rest and exits with code 5. The summary lists the refused flags with the rules they break; with `--json`, the error document's `target` carries each step with `"action": "refused"` and its `violations`. A flag the server refuses despite the check (a key pattern the CLI can't evaluate locally, or a policy changed mid-import) is handled the same way. Flags that already exist are never checked, because the import doesn't create them.
 
 ## Import from LaunchDarkly
 

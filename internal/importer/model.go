@@ -42,6 +42,9 @@ type Result struct {
 	Source  string   `json:"source"`
 	Project *Project `json:"project"`
 	Report  *Report  `json:"-"`
+	// Policy is the dry run's check against the target's flag policy, set
+	// by the caller; nil when none was attempted.
+	Policy *PolicyReport `json:"-"`
 }
 
 // FlagType is a Featureflip flag type, spelled as the API spells it.

@@ -151,6 +151,8 @@ type Error struct {
 	NextActions json.RawMessage
 	// ChangeFreeze names the freeze that refused a 423 change_frozen write.
 	ChangeFreeze *ChangeFreeze
+	// PolicyViolations are the rules a 422 flag_policy_violation broke.
+	PolicyViolations []PolicyViolation
 	// Wait is how long the server asked us to wait before retrying (429).
 	Wait time.Duration
 }
@@ -201,6 +203,8 @@ type envelope struct {
 	PlanLimit    json.RawMessage     `json:"plan_limit"`
 	NextActions  json.RawMessage     `json:"next_actions"`
 	ChangeFreeze *ChangeFreeze       `json:"change_freeze"`
+	// PolicyViolations is set on a 422 flag_policy_violation.
+	PolicyViolations []PolicyViolation `json:"policy_violations"`
 }
 
 type noTokenError struct{}
@@ -327,6 +331,7 @@ func decodeError(resp *http.Response, path Path) *Error {
 		e.Code, e.Message, e.DocsURL = env.Error, env.Message, env.DocsURL
 		e.Fields, e.DidYouMean, e.RetryAfter = env.Fields, env.DidYouMean, env.RetryAfter
 		e.PlanLimit, e.NextActions, e.ChangeFreeze = env.PlanLimit, env.NextActions, env.ChangeFreeze
+		e.PolicyViolations = env.PolicyViolations
 	} else {
 		e.Code = fmt.Sprintf("http_%d", resp.StatusCode)
 		e.Message = fmt.Sprintf("HTTP %d from %s", resp.StatusCode, path.String())

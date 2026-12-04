@@ -44,6 +44,16 @@ type fakeTarget struct {
 	frozen bool
 	// idem maps an Idempotency-Key to the response body it first produced.
 	idem map[string][]byte
+	// policy and lifetime are the project's flag policy and default flag
+	// lifetime; meType is the token's type ("user" unless set).
+	policy   *api.FlagPolicy
+	lifetime *int
+	meType   string
+	// refuse answers the create of these flag keys with a 422
+	// flag_policy_violation carrying the violations.
+	refuse map[string][]api.PolicyViolation
+	// createBodies holds each flag create's request body, by flag key.
+	createBodies map[string]string
 }
 
 type fakeFlag struct {
@@ -69,10 +79,13 @@ func newFakeTarget(t *testing.T, envs ...string) *fakeTarget {
 	f := &fakeTarget{
 		t: t, plan: "Team", envs: envs, confirm: map[string]bool{},
 		flags: map[string]*fakeFlag{}, segments: map[string]*api.Segment{}, idem: map[string][]byte{},
+		meType: "user", refuse: map[string][]api.PolicyViolation{}, createBodies: map[string]string{},
 	}
 	mux := http.NewServeMux()
 	base := "/api/v1/orgs/" + testOrg + "/projects/" + testProject
 	mux.HandleFunc("GET /api/v1/orgs/"+testOrg, f.getOrg)
+	mux.HandleFunc("GET /api/v1/me", f.getMe)
+	mux.HandleFunc("GET "+base, f.getProject)
 	mux.HandleFunc("GET "+base+"/environments", f.listEnvs)
 	mux.HandleFunc("GET "+base+"/flags", f.listFlags)
 	mux.HandleFunc("POST "+base+"/flags", f.createFlag)
@@ -144,6 +157,18 @@ func (f *fakeTarget) getOrg(w http.ResponseWriter, r *http.Request) {
 	f.writeJSON(w, 200, org)
 }
 
+func (f *fakeTarget) getMe(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.writeJSON(w, 200, api.Me{Type: f.meType, ID: "me-1", Name: "Me"})
+}
+
+func (f *fakeTarget) getProject(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.writeJSON(w, 200, api.Project{ID: "proj-1", Key: testProject, Name: "Web", DefaultFlagLifetimeDays: f.lifetime, FlagPolicy: f.policy})
+}
+
 func (f *fakeTarget) listEnvs(w http.ResponseWriter, r *http.Request) {
 	var items []api.Environment
 	for i, e := range f.envs {
@@ -202,6 +227,14 @@ func (f *fakeTarget) createFlag(w http.ResponseWriter, r *http.Request) {
 	}
 	var req api.CreateFlagRequest
 	json.Unmarshal(body, &req)
+	f.createBodies[req.Key] = string(body)
+	if vs, ok := f.refuse[req.Key]; ok {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(422)
+		json.NewEncoder(w).Encode(map[string]any{"error": "flag_policy_violation",
+			"message": "The project's flag policy refuses this flag.", "docs_url": "d", "policy_violations": vs})
+		return
+	}
 	if _, exists := f.flags[req.Key]; exists {
 		w.WriteHeader(400)
 		io.WriteString(w, `{"error":"validation_failed","message":"A feature flag with this key already exists in this project.","docs_url":"d"}`)

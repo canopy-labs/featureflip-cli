@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — 2026-12-04
+
+### Added
+
+- Imports respect the target project's flag policy. With a Featureflip token, a dry run reads the policy and lists each flag it would refuse and the rules it breaks; without one it says the policy wasn't checked. `--apply` skips refused flags (and the flags that depend on them), writes the rest, lists the refusals and exits with code 5. With `--json` the error document's `target` marks each refused step `"action": "refused"` with its `violations`.
+- `import --owner <email>`, `--expires-in <days>`, `--permanent` and the repeatable `--tag <tag>` set the owner, expiry and extra tags of every flag an import creates.
+
 ## 0.3.0 — 2026-11-24
 
 ### Added

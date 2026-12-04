@@ -2,11 +2,13 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/canopy-labs/featureflip-cli/internal/api"
 	"github.com/canopy-labs/featureflip-cli/internal/exitcode"
@@ -33,6 +35,13 @@ type importFlags struct {
 	envMap                                            []string
 	apply, overwrite, carryState, client, breakFreeze bool
 	reason                                            string
+	// owner, expiresIn, permanent and tags go on every created flag, so a
+	// project's flag policy accepts them.
+	owner     string
+	expiresIn int
+	permanent bool
+	tags      []string
+	flags     *pflag.FlagSet
 }
 
 func (f *importFlags) register(cmd *cobra.Command) {
@@ -45,9 +54,23 @@ func (f *importFlags) register(cmd *cobra.Command) {
 	fl.BoolVar(&f.client, "client-side", false, "with --apply, make created flags available to client-side SDKs")
 	fl.StringVar(&f.reason, "reason", "", "with --apply, the change reason recorded on every write (default: \"Imported from <vendor> with featureflip import\")")
 	fl.BoolVar(&f.breakFreeze, "break-freeze", false, "with --apply, break an active change freeze for every write of this import (Owner/Admin; needs --reason)")
+	fl.StringVar(&f.owner, "owner", "", "the owner (a member's email) of every flag the import creates (default: you, with a member's token; none with a service token)")
+	fl.IntVar(&f.expiresIn, "expires-in", 0, "give every flag the import creates an expiry this many days from now")
+	fl.BoolVar(&f.permanent, "permanent", false, "mark every flag the import creates as permanent (it never expires)")
+	fl.StringArrayVar(&f.tags, "tag", nil, "add this tag to every flag the import creates (repeatable)")
+	f.flags = fl
 }
 
 func (f *importFlags) check() error {
+	if f.expiresIn < 0 || (f.expiresIn == 0 && f.flags != nil && f.flags.Changed("expires-in")) {
+		return UsageError{"--expires-in must be at least 1 day"}
+	}
+	if f.expiresIn > maxExpiresInDays {
+		return UsageError{fmt.Sprintf("--expires-in must be at most %d days", maxExpiresInDays)}
+	}
+	if f.expiresIn > 0 && f.permanent {
+		return UsageError{"--expires-in and --permanent can't be combined: a permanent flag has no expiry"}
+	}
 	if f.apply {
 		if f.breakFreeze && strings.TrimSpace(f.reason) == "" {
 			return UsageError{`--break-freeze needs --reason "<why>"; the reason is recorded in the audit log`}
@@ -65,6 +88,48 @@ func (f *importFlags) check() error {
 	return nil
 }
 
+// maxExpiresInDays keeps --expires-in to a date the API can read.
+const maxExpiresInDays = 36500
+
+// createOptions is what every flag the import creates is sent with.
+func (f *importFlags) createOptions(now time.Time) importer.CreateOptions {
+	co := importer.CreateOptions{Owner: strings.TrimSpace(f.owner), Permanent: f.permanent}
+	if f.expiresIn > 0 {
+		at := now.UTC().AddDate(0, 0, f.expiresIn)
+		co.ExpiresAt = &at
+	}
+	for _, t := range f.tags {
+		if t = strings.TrimSpace(t); t != "" {
+			co.Tags = append(co.Tags, t)
+		}
+	}
+	return co
+}
+
+const noTokenPolicyNote = "no Featureflip token; set FEATUREFLIP_TOKEN or run featureflip login to check the target project's flag policy"
+
+// dryRunPolicy checks the translation against the target project's flag
+// policy when a token and a project resolve. It never fails the dry run: why
+// it couldn't check becomes the report's note.
+func dryRunPolicy(ctx context.Context, env Env, g *globals, res *importer.Result, co importer.CreateOptions) *importer.PolicyReport {
+	s, err := newSession(env, g)
+	if errors.Is(err, api.ErrNoToken) {
+		return importer.NotChecked(noTokenPolicyNote)
+	}
+	if err != nil {
+		return importer.NotChecked(err.Error())
+	}
+	org, project, err := s.Scope(ctx)
+	if err != nil {
+		return importer.NotChecked(err.Error())
+	}
+	rep, err := importer.CheckPolicy(ctx, s.API, res, org, project, co)
+	if err != nil {
+		return importer.NotChecked(err.Error())
+	}
+	return rep
+}
+
 func newImportStatsigCmd(env Env, g *globals) *cobra.Command {
 	var opts importFlags
 	cmd := &cobra.Command{
@@ -73,10 +138,13 @@ func newImportStatsigCmd(env Env, g *globals) *cobra.Command {
 		Long: "Reads a Statsig project through the Statsig Console API and translates it: each feature gate\n" +
 			"becomes a boolean flag, each dynamic config a JSON flag, and each segment a segment, with a\n" +
 			"report of everything that translates differently or not at all.\n\n" +
-			"Without --apply it is a dry run: nothing is written and no Featureflip account is needed.\n" +
+			"Without --apply it is a dry run: nothing is written and no Featureflip account is needed. With a\n" +
+			"Featureflip token it also lists the flags the target project's flag policy would refuse.\n" +
 			"With --apply it writes the translation to the Featureflip project. Flags arrive off unless\n" +
 			"--carry-state is passed. Flags and segments that already exist are never changed unless they\n" +
-			"differ and --overwrite is passed, so running the same import again changes nothing.\n\n" +
+			"differ and --overwrite is passed, so running the same import again changes nothing. A flag the\n" +
+			"project's flag policy refuses is skipped and reported, and the import exits 5; --owner,\n" +
+			"--expires-in, --permanent and --tag give every created flag what a policy requires.\n\n" +
 			"Set STATSIG_CONSOLE_API_KEY to a Console API key (a read-only key is enough).\n" +
 			"Statsig environments keep their names as Featureflip environment keys unless --env-map renames them.",
 		Example: "  STATSIG_CONSOLE_API_KEY=console-... featureflip import statsig\n" +
@@ -117,11 +185,14 @@ func newImportLaunchDarklyCmd(env Env, g *globals) *cobra.Command {
 		Long: "Reads a LaunchDarkly project through LaunchDarkly's REST API and translates it: each flag with\n" +
 			"its individual targets, rules, default rule, prerequisites and rollouts in every environment, and\n" +
 			"each segment, with a report of everything that translates differently or not at all.\n\n" +
-			"Without --apply it is a dry run: nothing is written and no Featureflip account is needed.\n" +
+			"Without --apply it is a dry run: nothing is written and no Featureflip account is needed. With a\n" +
+			"Featureflip token it also lists the flags the target project's flag policy would refuse.\n" +
 			"With --apply it writes the translation to the Featureflip project, prerequisites before the flags\n" +
 			"that need them. Flags arrive off unless --carry-state is passed. Flags and segments that already\n" +
 			"exist are never changed unless they differ and --overwrite is passed, so running the same import\n" +
-			"again changes nothing.\n\n" +
+			"again changes nothing. A flag the project's flag policy refuses is skipped and reported, and the\n" +
+			"import exits 5; --owner, --expires-in, --permanent and --tag give every created flag what a\n" +
+			"policy requires.\n\n" +
 			"Set LAUNCHDARKLY_ACCESS_TOKEN to an access token with the Reader role (LaunchDarkly: Organization\n" +
 			"settings > Authorization). For LaunchDarkly's EU or federal instance, set LAUNCHDARKLY_API_URL to\n" +
 			"https://app.eu.launchdarkly.com or https://app.launchdarkly.us.\n" +
@@ -175,7 +246,9 @@ func runImport(ctx context.Context, env Env, g *globals, src importer.Source, op
 	if err != nil {
 		return err
 	}
+	co := f.createOptions(time.Now())
 	if !f.apply {
+		res.Policy = dryRunPolicy(ctx, env, g, res, co)
 		if g.json {
 			return printJSON(env.Out, res.Document())
 		}
@@ -196,7 +269,7 @@ func runImport(ctx context.Context, env Env, g *globals, src importer.Source, op
 	})
 	plan, err := importer.BuildPlan(ctx, client, res, importer.ApplyOptions{
 		Org: org, Project: project, Overwrite: f.overwrite, CarryState: f.carryState,
-		ClientSide: f.client, Reason: f.reason, BreakFreeze: f.breakFreeze,
+		ClientSide: f.client, Reason: f.reason, BreakFreeze: f.breakFreeze, CreateOptions: co,
 	})
 	if err != nil {
 		return err
@@ -231,8 +304,11 @@ func runImport(ctx context.Context, env Env, g *globals, src importer.Source, op
 }
 
 func pastTense(a importer.Action) string {
-	if a == importer.ActUpdate {
+	switch a {
+	case importer.ActUpdate:
 		return "Updated"
+	case importer.ActRefused:
+		return "Refused (flag policy)"
 	}
 	return "Created"
 }

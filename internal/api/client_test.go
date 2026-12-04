@@ -392,3 +392,22 @@ func TestFreezeOverrideHeader(t *testing.T) {
 		t.Errorf("X-Freeze-Override = %q", got)
 	}
 }
+
+func TestDecodesPolicyViolations(t *testing.T) {
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(422)
+		w.Write([]byte(`{"error":"flag_policy_violation","message":"m","docs_url":"d","policy_violations":[{"rule":"owner_required","field":"ownerEmail","message":"An owner is required."}]}`))
+	})
+	err := c.Do(context.Background(), "POST", P("x"), Request{}, nil)
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || len(apiErr.PolicyViolations) != 1 {
+		t.Fatalf("err = %v", err)
+	}
+	v := apiErr.PolicyViolations[0]
+	if v.Rule != "owner_required" || v.Field != "ownerEmail" || v.Message != "An owner is required." {
+		t.Errorf("policy_violations = %+v", apiErr.PolicyViolations)
+	}
+	if apiErr.ExitCode() != 5 {
+		t.Errorf("exit = %d, want 5", apiErr.ExitCode())
+	}
+}

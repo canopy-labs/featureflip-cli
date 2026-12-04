@@ -141,6 +141,8 @@ func fakeProject(t *testing.T, flagCap int) *fakeAPI {
 	api.on("GET", base+"/environments", 200, `{"items":[{"id":"e1","key":"dev","name":"Dev","sortOrder":0},{"id":"e2","key":"prod","name":"Prod","sortOrder":1}],"next_cursor":null}`)
 	api.on("GET", base+"/flags", 200, `{"items":[],"next_cursor":null}`)
 	api.on("GET", base+"/segments", 200, `{"items":[],"next_cursor":null}`)
+	api.on("GET", base, 200, `{"id":"p","key":"web","name":"Web","createdAt":"2026-01-01T00:00:00Z"}`)
+	api.on("GET", "/api/v1/me", 200, `{"type":"user","id":"u","name":"U"}`)
 	api.on("POST", base+"/flags", 201, `{"id":"f1","key":"new_checkout","name":"New checkout","type":"Boolean","variations":[{"id":"vt","key":"true","name":"True","value":"true"},{"id":"vf","key":"false","name":"False","value":"false"}]}`)
 	api.on("PUT", base+"/flags/new_checkout/environments/dev/targeting", 204, "")
 	api.on("PUT", base+"/flags/new_checkout/environments/prod/targeting", 204, "")
@@ -386,4 +388,160 @@ func TestImportStatsigApplyBreakFreeze(t *testing.T) {
 			t.Errorf("writes = %d", writes)
 		}
 	})
+}
+
+const hyphenPolicyProject = `{"id":"p","key":"web","name":"Web","createdAt":"2026-01-01T00:00:00Z",` +
+	`"flagPolicy":{"separator":"Hyphen","prefixes":[],"requireDescription":false,"requireOwner":false,"requireExpiry":false,"requireTags":false}}`
+
+// policyProject is fakeProject with the hyphen-separator policy, which
+// refuses the gate new_checkout.
+func policyProject(t *testing.T) *fakeAPI {
+	api := fakeProject(t, 10)
+	api.on("GET", "/api/v1/orgs/acme/projects/web", 200, hyphenPolicyProject)
+	return api
+}
+
+func TestImportStatsigDryRunChecksThePolicy(t *testing.T) {
+	srv := fakeStatsig(t)
+	api := policyProject(t)
+	stdout, stderr, code := run(t, runOpts{Env: statsigEnv(srv), API: api}, "import", "statsig", "--org", "acme", "--project", "web")
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	for _, want := range []string{"Flag policy (acme/web)", "flag new_checkout: Keys in this project must use hyphens, not underscores."} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+	if n := api.count("POST") + api.count("PUT"); n != 0 {
+		t.Errorf("the dry run wrote %d times", n)
+	}
+}
+
+func TestImportStatsigDryRunWithoutATokenNotesThePolicyWasntChecked(t *testing.T) {
+	srv := fakeStatsig(t)
+	stdout, stderr, code := run(t, runOpts{Env: statsigEnv(srv), NoToken: true}, "import", "statsig")
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "Flag policy: not checked (no Featureflip token") {
+		t.Errorf("stdout:\n%s", stdout)
+	}
+}
+
+func TestImportStatsigDryRunPolicyReadFailureIsANote(t *testing.T) {
+	srv := fakeStatsig(t)
+	api := newFakeAPI(t) // every route 404s
+	stdout, stderr, code := run(t, runOpts{Env: statsigEnv(srv), API: api}, "import", "statsig", "--org", "acme", "--project", "web")
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if !strings.Contains(stdout, "Flag policy: not checked (") {
+		t.Errorf("stdout:\n%s", stdout)
+	}
+}
+
+func TestImportStatsigDryRunJSONCarriesThePolicy(t *testing.T) {
+	srv := fakeStatsig(t)
+	stdout, _, code := run(t, runOpts{Env: statsigEnv(srv), API: policyProject(t)}, "import", "statsig", "--org", "acme", "--project", "web", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stdout)
+	}
+	var doc struct {
+		Policy struct {
+			Checked bool `json:"checked"`
+			Refused []struct {
+				Key        string `json:"key"`
+				Violations []struct{ Rule string }
+			} `json:"refused"`
+		} `json:"policy"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("%v: %s", err, stdout)
+	}
+	if !doc.Policy.Checked || len(doc.Policy.Refused) != 1 || doc.Policy.Refused[0].Key != "new_checkout" || doc.Policy.Refused[0].Violations[0].Rule != "key_separator" {
+		t.Fatalf("policy = %+v", doc.Policy)
+	}
+}
+
+func TestImportStatsigApplyRefusedByPolicy(t *testing.T) {
+	srv := fakeStatsig(t)
+	api := policyProject(t)
+	stdout, stderr, code := run(t, runOpts{Env: statsigEnv(srv), API: api}, applyArgs()...)
+	if code != 5 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if n := len(api.calls("POST", "/api/v1/orgs/acme/projects/web/flags")); n != 0 {
+		t.Errorf("%d flag creates sent", n)
+	}
+	if !strings.Contains(stdout, "flag new_checkout: Keys in this project must use hyphens, not underscores.") {
+		t.Errorf("stdout:\n%s", stdout)
+	}
+	if !strings.Contains(stderr, "refused 1 flag") {
+		t.Errorf("stderr = %q", stderr)
+	}
+}
+
+func TestImportStatsigApplyRefusedJSON(t *testing.T) {
+	srv := fakeStatsig(t)
+	stdout, _, code := run(t, runOpts{Env: statsigEnv(srv), API: policyProject(t)}, applyArgs("--json")...)
+	if code != 5 {
+		t.Fatalf("exit %d: %s", code, stdout)
+	}
+	var doc struct {
+		Error  string `json:"error"`
+		Target struct {
+			Steps []struct {
+				Key, Action string
+				Violations  []struct{ Rule string } `json:"violations"`
+			} `json:"steps"`
+		} `json:"target"`
+	}
+	dec := json.NewDecoder(strings.NewReader(stdout))
+	if err := dec.Decode(&doc); err != nil {
+		t.Fatalf("%v: %s", err, stdout)
+	}
+	if dec.More() {
+		t.Fatalf("stdout holds more than one JSON document:\n%s", stdout)
+	}
+	if doc.Error != "flag_policy_violation" || len(doc.Target.Steps) == 0 || doc.Target.Steps[0].Key != "new_checkout" ||
+		doc.Target.Steps[0].Action != "refused" || doc.Target.Steps[0].Violations[0].Rule != "key_separator" {
+		t.Fatalf("doc = %+v", doc)
+	}
+}
+
+func TestImportStatsigApplySendsOwnerExpiryTags(t *testing.T) {
+	srv := fakeStatsig(t)
+	api := fakeProject(t, 10)
+	_, stderr, code := run(t, runOpts{Env: statsigEnv(srv), API: api}, applyArgs("--owner", "a@x.com", "--expires-in", "30", "--tag", "imported")...)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	creates := api.calls("POST", "/api/v1/orgs/acme/projects/web/flags")
+	if len(creates) != 1 {
+		t.Fatalf("%d creates", len(creates))
+	}
+	for _, want := range []string{`"ownerEmail":"a@x.com"`, `"expiresAtUtc":"`, `"imported"`} {
+		if !strings.Contains(creates[0].Body, want) {
+			t.Errorf("create body %s lacks %s", creates[0].Body, want)
+		}
+	}
+}
+
+func TestImportFlagPolicyOptionErrors(t *testing.T) {
+	srv := fakeStatsig(t)
+	for _, c := range []struct {
+		args []string
+		msg  string
+	}{
+		{[]string{"--expires-in", "30", "--permanent"}, "--expires-in and --permanent can't be combined"},
+		{[]string{"--expires-in", "0"}, "--expires-in must be at least 1 day"},
+		{[]string{"--expires-in", "-3"}, "--expires-in must be at least 1 day"},
+		{[]string{"--expires-in", "36501"}, "--expires-in must be at most 36500 days"},
+	} {
+		_, stderr, code := run(t, runOpts{Env: statsigEnv(srv), NoToken: true}, append([]string{"import", "statsig"}, c.args...)...)
+		if code != 2 || !strings.Contains(stderr, c.msg) {
+			t.Errorf("%v: exit %d, stderr %q", c.args, code, stderr)
+		}
+	}
 }

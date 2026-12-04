@@ -104,6 +104,8 @@ func TestContractDTOFieldsExist(t *testing.T) {
 		{RuleRequest{}, "PublicCreateTargetingRuleRequest"},
 		{PutTargetingRequest{}, "PublicPutTargetingRequest"},
 		{UpdateFlagEnvConfigRequest{}, "PublicUpdateFlagEnvConfigRequest"},
+		{FlagPolicy{}, "PublicFlagPolicy"},
+		{PolicyViolation{}, "PublicPolicyViolation"},
 	}
 	for _, c := range cases {
 		schema, ok := schemas[c.schema].(map[string]any)

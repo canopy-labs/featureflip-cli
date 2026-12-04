@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/canopy-labs/featureflip-cli/internal/api"
 	"github.com/canopy-labs/featureflip-cli/internal/exitcode"
@@ -56,13 +57,47 @@ func (p *Plan) Apply(ctx context.Context, c *api.Client, progress func(*Step)) e
 		case KindFlag:
 			err = p.writeFlag(ctx, c, st)
 		}
+		if vs := policyRefusal(st, err); vs != nil {
+			// The server refused the create: report it, keep the flags that
+			// depend on it from being written, and go on with the rest.
+			st.Action, st.Why, st.Violations = ActRefused, "the project's flag policy refuses it", vs
+			blockOnPrerequisites(p.Steps)
+			progress(st)
+			continue
+		}
 		if err != nil {
 			return &ApplyError{Step: st, Err: err, Plan: p}
 		}
 		st.Done = true
 		progress(st)
 	}
+	var refused []string
+	for _, st := range p.Steps {
+		if st.Action == ActRefused {
+			refused = append(refused, st.Key)
+		}
+	}
+	if len(refused) > 0 {
+		return &RefusedError{Plan: p, Keys: refused}
+	}
 	return nil
+}
+
+// policyRefusal returns the violations when err is the server refusing a
+// flag's create under the project's flag policy, and nil otherwise.
+func policyRefusal(st *Step, err error) []Violation {
+	var apiErr *api.Error
+	if st.Kind != KindFlag || st.Action != ActCreate || st.Created || !errors.As(err, &apiErr) || apiErr.Code != "flag_policy_violation" {
+		return nil
+	}
+	vs := make([]Violation, 0, len(apiErr.PolicyViolations))
+	for _, v := range apiErr.PolicyViolations {
+		vs = append(vs, Violation{Rule: v.Rule, Field: v.Field, Message: v.Message})
+	}
+	if len(vs) == 0 {
+		vs = append(vs, Violation{Rule: "flag_policy_violation", Message: apiErr.Message})
+	}
+	return vs
 }
 
 func (p *Plan) reason() string {
@@ -146,7 +181,12 @@ func (p *Plan) writeFlag(ctx context.Context, c *api.Client, st *Step) error {
 func (p *Plan) createFlag(ctx context.Context, c *api.Client, f *Flag) (*api.Flag, error) {
 	req := api.CreateFlagRequest{
 		Key: f.Key, Name: f.Name, Type: string(f.Type), Description: optional(f.Description),
-		Tags: f.Tags, ClientSideVisible: p.opts.ClientSide || f.ClientSide,
+		Tags: createTags(f, p.opts.CreateOptions), ClientSideVisible: p.opts.ClientSide || f.ClientSide,
+		OwnerEmail: optional(p.opts.Owner), IsPermanent: p.opts.Permanent,
+	}
+	if at := p.opts.ExpiresAt; at != nil {
+		s := at.UTC().Format(time.RFC3339)
+		req.ExpiresAtUtc = &s
 	}
 	// A boolean flag gets its true/false variations from the server.
 	if f.Type != Boolean {
