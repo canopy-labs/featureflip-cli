@@ -697,3 +697,31 @@ func TestNoFreezeOverrideHeaderWithoutBreakFreeze(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyErrorKeepsTheAPIsPeriodWhenNothingFollows(t *testing.T) {
+	e := &ApplyError{Step: &Step{Kind: KindSegment, Key: "beta"}, Err: errors.New("A change freeze covers prod.")}
+	if got := e.Error(); got != "writing segment beta failed: A change freeze covers prod." {
+		t.Errorf("Error() = %q", got)
+	}
+}
+
+func TestApplyErrorAddsOneSentenceAfterTheAPIsPeriod(t *testing.T) {
+	e := &ApplyError{Step: &Step{Kind: KindFlag, Key: "beta", Created: true}, Err: errors.New("Invalid rule.")}
+	if got := e.Error(); !strings.Contains(got, "Invalid rule. beta was created but not fully configured; re-run with --overwrite to finish it") {
+		t.Errorf("Error() = %q", got)
+	}
+}
+
+func TestApplyErrorNeedingApprovalSaysWhoCanFinishIt(t *testing.T) {
+	approval := &api.Error{Status: 409, Code: "approval_required", Message: "Changes to 'prod' need approval."}
+	for _, step := range []*Step{
+		{Kind: KindFlag, Key: "beta", Created: true},
+		{Kind: KindFlag, Key: "beta", Action: ActCreate},
+	} {
+		got := (&ApplyError{Step: step, Err: approval}).Error()
+		if !strings.Contains(got, "need approval. ") || strings.Contains(got, "..") ||
+			!strings.Contains(got, "re-run with --overwrite and a token whose role may skip approval there to finish it") {
+			t.Errorf("Error() = %q", got)
+		}
+	}
+}

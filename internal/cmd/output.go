@@ -86,6 +86,9 @@ func renderError(env Env, g *globals, err error) {
 			if apiErr.ChangeFreeze != nil {
 				doc["change_freeze"] = apiErr.ChangeFreeze
 			}
+			if apiErr.Approval != nil {
+				doc["approval"] = apiErr.Approval
+			}
 		}
 		// An import that failed part way says what it wrote: the same target
 		// the success document carries, with each step's done and created.
@@ -122,6 +125,35 @@ func renderError(env Env, g *globals, err error) {
 	if f := apiErr.ChangeFreeze; f != nil {
 		fmt.Fprintln(env.Err, freezeHint(f))
 	}
+	if a := apiErr.Approval; a != nil && a.CanPropose {
+		if apiErr.ServiceToken {
+			// can_propose describes the change, not the caller: a service
+			// token can't open a change request.
+			fmt.Fprintln(env.Err, serviceTokenApprovalHint)
+		} else {
+			fmt.Fprintln(env.Err, approvalHint(a))
+		}
+	}
+}
+
+// serviceTokenApprovalHint replaces approvalHint for a service token, which
+// can't open a change request.
+const serviceTokenApprovalHint = "A change request could carry this change, but FEATUREFLIP_TOKEN is a service " +
+	"token (ffs_), which can't open one. Propose it with a personal access token (ffp_), or ask someone who has one."
+
+// approvalHint says where to propose a write that needs approval. A write no
+// change request can carry gets none: the API's message already names the
+// role that can make it.
+func approvalHint(a *api.ApprovalRequired) string {
+	envs, verb := strings.Join(a.EnvironmentKeys, ", "), "requires"
+	switch {
+	case len(a.EnvironmentKeys) == 0:
+		envs = "This change"
+	case len(a.EnvironmentKeys) > 1:
+		verb = "require"
+	}
+	return fmt.Sprintf("%s %s approval: propose the change as a change request in the dashboard, "+
+		"or with the Featureflip MCP server's propose_flag_change tool.", envs, verb)
 }
 
 // freezeHint names the freeze that refused a write and the way past it, if

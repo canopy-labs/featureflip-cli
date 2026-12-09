@@ -92,6 +92,15 @@ An Owner or Admin can break the freeze for one change with `--break-freeze`, whi
 featureflip flags off new-checkout --env production --break-freeze --reason "Incident: checkout 500s"
 ```
 
+When an environment requires approval, the API refuses a direct change and the CLI exits with code 9. If a change request can carry the change, the CLI says where to propose it:
+
+```
+Error: Changes to 'production' need an approved change request. Propose one with POST /api/v1/orgs/acme/projects/web/change-requests.
+production requires approval: propose the change as a change request in the dashboard, or with the Featureflip MCP server's propose_flag_change tool.
+```
+
+Some changes can't go through a change request. For those, the message names the role that can make them. A token whose role may skip approval in that environment is never stopped. With `--json`, the error document carries `approval` (`environment_keys`, `can_propose`).
+
 Check a flag in every environment:
 
 ```sh
@@ -156,6 +165,7 @@ Exit codes:
 | 6 | Confirmation was declined, or required without `--yes` |
 | 7 | `generate types --check` found the file out of date |
 | 8 | A change freeze covers the environment |
+| 9 | The environment requires approval for the change |
 
 Requests that are safe to repeat are retried on transient gateway errors, and a create is sent with an idempotency key so a retry can't make two flags.
 
@@ -225,7 +235,7 @@ Imported flags arrive off. `--carry-state` turns each one on in the environments
 
 Before it asks you to confirm anything or writes anything, the import stops when the flags to create would take the project past the plan's flag cap (exit code 5). Like `flags on`, it asks you to type the key of each environment that requires confirmation where it would change live flags (turning one on, or changing an existing one), or takes `--yes`. Creating flags that stay off needs no confirmation.
 
-It stops at the first write the API refuses and says which item it was writing, except a flag the project's flag policy refuses (below). When the flag itself was created before the failure, the summary says it was created but not fully configured. With `--json`, the error document carries the same `target` a finished import prints, where that flag reads `"created": true, "done": false`. If a change freeze covers a write, the import stops with exit code 8 and names the freeze. An Owner or Admin can break it for every write of the import with `--break-freeze --reason "<why>"`. Re-running is safe: finished items read as unchanged, and a flag left half written reads as differing, which `--overwrite` finishes. It waits out the API's rate limit, printing each wait; Ctrl-C ends a wait at once. Every write except the flag create itself records the change reason "Imported from Statsig with featureflip import", or the one you pass with `--reason`.
+It stops at the first write the API refuses and says which item it was writing, except a flag the project's flag policy refuses (below). When the flag itself was created before the failure, the summary says it was created but not fully configured. With `--json`, the error document carries the same `target` a finished import prints, where that flag reads `"created": true, "done": false`. If a change freeze covers a write, the import stops with exit code 8 and names the freeze. An Owner or Admin can break it for every write of the import with `--break-freeze --reason "<why>"`. If a write reaches an environment that requires approval, the import stops there with exit code 9. Re-running is safe: finished items read as unchanged, and a flag left half written reads as differing, which `--overwrite` finishes. It waits out the API's rate limit, printing each wait; Ctrl-C ends a wait at once. Every write except the flag create itself records the change reason "Imported from Statsig with featureflip import", or the one you pass with `--reason`.
 
 ### Flag policies
 

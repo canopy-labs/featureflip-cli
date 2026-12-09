@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	cliapi "github.com/canopy-labs/featureflip-cli/internal/api"
 )
 
 const (
@@ -348,5 +350,102 @@ func TestFlipBreakFreezeNeedsReason(t *testing.T) {
 		if !strings.Contains(errOut, "--break-freeze needs --reason") {
 			t.Errorf("stderr = %q", errOut)
 		}
+	}
+}
+
+const approvalBody = `{"error":"approval_required","message":"Changes to 'production' need an approved change request. ` +
+	`Propose one with POST /api/v1/orgs/acme/projects/web/change-requests.","docs_url":"https://d",` +
+	`"approval":{"environment_keys":["production"],"can_propose":%t}}`
+
+func TestFlipApprovalRequiredExplainsAndExits9(t *testing.T) {
+	api := flipAPI(t, false, false, false)
+	api.on("POST", togglePath, 409, fmt.Sprintf(approvalBody, true))
+	_, errOut, code := run(t, runOpts{API: api, Env: scoped}, "flags", "on", "new-checkout", "--env", "production")
+	if code != 9 {
+		t.Fatalf("exit %d, want 9", code)
+	}
+	for _, want := range []string{
+		"need an approved change request",
+		"production requires approval",
+		"propose_flag_change",
+	} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("stderr %q lacks %q", errOut, want)
+		}
+	}
+}
+
+func TestFlipApprovalRequiredForAServiceTokenNeedsAPersonalToken(t *testing.T) {
+	api := flipAPI(t, false, false, false)
+	api.on("POST", togglePath, 409, fmt.Sprintf(approvalBody, true))
+	env := map[string]string{"FEATUREFLIP_TOKEN": "ffs_service"}
+	for k, v := range scoped {
+		env[k] = v
+	}
+	_, errOut, code := run(t, runOpts{API: api, Env: env}, "flags", "on", "new-checkout", "--env", "production")
+	if code != 9 {
+		t.Fatalf("exit %d, want 9", code)
+	}
+	if !strings.Contains(errOut, "personal access token (ffp_)") || strings.Contains(errOut, "propose_flag_change") {
+		t.Errorf("stderr = %q", errOut)
+	}
+}
+
+func TestFlipApprovalRequiredBypassOnly(t *testing.T) {
+	api := flipAPI(t, false, false, false)
+	body := strings.Replace(fmt.Sprintf(approvalBody, false), "need an approved change request. "+
+		"Propose one with POST /api/v1/orgs/acme/projects/web/change-requests.",
+		"need approval, and a change request can't carry this kind of change. It needs a role that can skip approval there: Admin or Owner.", 1)
+	api.on("POST", togglePath, 409, body)
+	_, errOut, code := run(t, runOpts{API: api, Env: scoped}, "flags", "on", "new-checkout", "--env", "production")
+	if code != 9 {
+		t.Fatalf("exit %d, want 9", code)
+	}
+	if !strings.Contains(errOut, "Admin or Owner") || strings.Contains(errOut, "propose_flag_change") {
+		t.Errorf("stderr = %q", errOut)
+	}
+}
+
+func TestFlipApprovalRequiredJSON(t *testing.T) {
+	api := flipAPI(t, false, false, false)
+	api.on("POST", togglePath, 409, fmt.Sprintf(approvalBody, true))
+	out, _, code := run(t, runOpts{API: api, Env: scoped}, "flags", "on", "new-checkout", "--env", "production", "--json")
+	if code != 9 {
+		t.Fatalf("exit %d, want 9", code)
+	}
+	var doc struct {
+		Error    string `json:"error"`
+		Status   int    `json:"status"`
+		Approval struct {
+			EnvironmentKeys []string `json:"environment_keys"`
+			CanPropose      *bool    `json:"can_propose"`
+		} `json:"approval"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if doc.Error != "approval_required" || doc.Status != 409 || doc.Approval.CanPropose == nil || !*doc.Approval.CanPropose ||
+		strings.Join(doc.Approval.EnvironmentKeys, ",") != "production" {
+		t.Errorf("doc = %s", out)
+	}
+}
+
+func TestApprovalHintNamesEveryEnvironment(t *testing.T) {
+	got := approvalHint(&cliapi.ApprovalRequired{EnvironmentKeys: []string{"production", "eu-production"}, CanPropose: true})
+	if !strings.HasPrefix(got, "production, eu-production require approval: ") {
+		t.Errorf("hint = %q", got)
+	}
+	got = approvalHint(&cliapi.ApprovalRequired{CanPropose: true})
+	if !strings.HasPrefix(got, "This change requires approval: ") {
+		t.Errorf("hint without environments = %q", got)
+	}
+}
+
+func TestFlipApprovalRequiredJSONPrintsNoHint(t *testing.T) {
+	api := flipAPI(t, false, false, false)
+	api.on("POST", togglePath, 409, fmt.Sprintf(approvalBody, true))
+	_, errOut, _ := run(t, runOpts{API: api, Env: scoped}, "flags", "on", "new-checkout", "--env", "production", "--json")
+	if strings.Contains(errOut, "propose_flag_change") {
+		t.Errorf("stderr = %q", errOut)
 	}
 }

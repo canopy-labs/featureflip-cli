@@ -411,3 +411,31 @@ func TestDecodesPolicyViolations(t *testing.T) {
 		t.Errorf("exit = %d, want 5", apiErr.ExitCode())
 	}
 }
+
+func TestDecodesApprovalRequired(t *testing.T) {
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(409)
+		w.Write([]byte(`{"error":"approval_required","message":"Changes to 'production' need an approved change request.","approval":{"environment_keys":["production","eu-production"],"can_propose":true}}`))
+	})
+	err := c.Do(context.Background(), "POST", P("x"), Request{}, nil)
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.Approval == nil {
+		t.Fatalf("err = %v", err)
+	}
+	a := apiErr.Approval
+	if !a.CanPropose || strings.Join(a.EnvironmentKeys, ",") != "production,eu-production" {
+		t.Errorf("approval = %+v", a)
+	}
+	if apiErr.ExitCode() != 9 {
+		t.Errorf("exit = %d, want 9", apiErr.ExitCode())
+	}
+}
+
+func TestApprovalRequiredWithoutSlotStillExits9(t *testing.T) {
+	if got := (&Error{Status: 409, Code: "approval_required"}).ExitCode(); got != 9 {
+		t.Errorf("exit %d, want 9", got)
+	}
+	if got := (&Error{Status: 409, Code: "conflict"}).ExitCode(); got != 5 {
+		t.Errorf("other 409: exit %d, want 5", got)
+	}
+}

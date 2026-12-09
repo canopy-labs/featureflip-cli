@@ -137,6 +137,15 @@ type ChangeFreeze struct {
 	CanOverride    bool    `json:"can_override"`
 }
 
+// ApprovalRequired is the refusal behind a 409 approval_required error: the
+// environments that require approval, and whether a change request can carry
+// the refused write. When it can't, only a role that may skip approval there
+// can make the change, and the error's message names that role.
+type ApprovalRequired struct {
+	EnvironmentKeys []string `json:"environment_keys"`
+	CanPropose      bool     `json:"can_propose"`
+}
+
 // Error is a non-2xx response, decoded from the API's error envelope when
 // there is one.
 type Error struct {
@@ -151,10 +160,15 @@ type Error struct {
 	NextActions json.RawMessage
 	// ChangeFreeze names the freeze that refused a 423 change_frozen write.
 	ChangeFreeze *ChangeFreeze
+	// Approval is the refusal behind a 409 approval_required write.
+	Approval *ApprovalRequired
 	// PolicyViolations are the rules a 422 flag_policy_violation broke.
 	PolicyViolations []PolicyViolation
 	// Wait is how long the server asked us to wait before retrying (429).
 	Wait time.Duration
+	// ServiceToken says the request was made with a service token (ffs_),
+	// which acts for no one, so it can't open a change request.
+	ServiceToken bool
 }
 
 func (e *Error) Error() string {
@@ -179,6 +193,8 @@ func (e *Error) ExitCode() int {
 		return exitcode.Usage
 	case "change_frozen":
 		return exitcode.Frozen
+	case "approval_required":
+		return exitcode.Approval
 	}
 	switch e.Status {
 	case 401, 403:
@@ -203,6 +219,7 @@ type envelope struct {
 	PlanLimit    json.RawMessage     `json:"plan_limit"`
 	NextActions  json.RawMessage     `json:"next_actions"`
 	ChangeFreeze *ChangeFreeze       `json:"change_freeze"`
+	Approval     *ApprovalRequired   `json:"approval"`
 	// PolicyViolations is set on a 422 flag_policy_violation.
 	PolicyViolations []PolicyViolation `json:"policy_violations"`
 }
@@ -280,7 +297,9 @@ func (c *Client) Do(ctx context.Context, method string, path Path, req Request, 
 		}
 
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			return decodeError(resp, path)
+			apiErr := decodeError(resp, path)
+			apiErr.ServiceToken = strings.HasPrefix(c.token, "ffs_")
+			return apiErr
 		}
 		defer resp.Body.Close()
 		if out == nil || resp.StatusCode == http.StatusNoContent {
@@ -332,6 +351,7 @@ func decodeError(resp *http.Response, path Path) *Error {
 		e.Fields, e.DidYouMean, e.RetryAfter = env.Fields, env.DidYouMean, env.RetryAfter
 		e.PlanLimit, e.NextActions, e.ChangeFreeze = env.PlanLimit, env.NextActions, env.ChangeFreeze
 		e.PolicyViolations = env.PolicyViolations
+		e.Approval = env.Approval
 	} else {
 		e.Code = fmt.Sprintf("http_%d", resp.StatusCode)
 		e.Message = fmt.Sprintf("HTTP %d from %s", resp.StatusCode, path.String())

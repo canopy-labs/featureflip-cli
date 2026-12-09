@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/canopy-labs/featureflip-cli/internal/api"
@@ -22,13 +23,24 @@ type ApplyError struct {
 
 func (e *ApplyError) Error() string {
 	msg := fmt.Sprintf("writing %s %s failed: %v", e.Step.Kind, e.Step.Key, e.Err)
+	// A re-run replays a write that needed approval, so only a role that may
+	// skip approval gets past it.
+	rerun := "re-run with --overwrite to finish it"
+	var apiErr *api.Error
+	if errors.As(e.Err, &apiErr) && apiErr.Code == "approval_required" {
+		rerun = "re-run with --overwrite and a token whose role may skip approval there to finish it"
+	}
+	var next string
 	switch {
 	case e.Step.Created:
-		msg += fmt.Sprintf(". %s was created but not fully configured; re-run with --overwrite to finish it", e.Step.Key)
+		next = fmt.Sprintf("%s was created but not fully configured; %s", e.Step.Key, rerun)
 	case e.Step.Kind == KindFlag && e.Step.Action == ActCreate:
-		msg += fmt.Sprintf(". If %s was created before the failure, re-run with --overwrite to finish it", e.Step.Key)
+		next = fmt.Sprintf("If %s was created before the failure, %s", e.Step.Key, rerun)
+	default:
+		return msg
 	}
-	return msg
+	// The API's messages end with a period of their own.
+	return strings.TrimSuffix(msg, ".") + ". " + next
 }
 func (e *ApplyError) Unwrap() error { return e.Err }
 func (e *ApplyError) ExitCode() int { return exitcode.Classify(e.Err) }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 — 2026-12-09
+
+### Added
+
+- Commands explain a change that needs approval. When an environment requires approval, they exit with code 9 (it was 5) and say where to propose the change as a change request. With `--json`, the error carries `approval` (`environment_keys`, `can_propose`). A service token (`ffs_`) can't open a change request, so with one the hint says to use a personal access token (`ffp_`) instead.
+
+### Fixed
+
+- A failed import write no longer prints two periods after the API's message.
+
 ## 0.4.0 — 2026-12-04
 
 ### Added

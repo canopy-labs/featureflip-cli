@@ -14,6 +14,7 @@ const (
 	Confirm    = 6 // confirmation declined, or required without a terminal
 	Drift      = 7 // generate types --check found a difference
 	Frozen     = 8 // a change freeze covers the environment (423 change_frozen)
+	Approval   = 9 // the environment requires approval (409 approval_required)
 )
 
 // Coded is an error that knows which exit code it should produce.

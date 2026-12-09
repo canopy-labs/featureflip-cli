@@ -370,6 +370,15 @@ func TestImportStatsigApplyBreakFreeze(t *testing.T) {
 			t.Fatalf("exit %d, stderr %q", code, stderr)
 		}
 	})
+	t.Run("a write that needs approval stops the import with exit 9", func(t *testing.T) {
+		api := fakeProject(t, 10)
+		api.on("PUT", "/api/v1/orgs/acme/projects/web/flags/new_checkout/environments/prod/targeting", 409, fmt.Sprintf(approvalBody, true))
+		_, stderr, code := run(t, runOpts{Env: statsigEnv(srv), API: api}, applyArgs()...)
+		if code != 9 || !strings.Contains(stderr, "propose_flag_change") ||
+			!strings.Contains(stderr, "change-requests. new_checkout was created") {
+			t.Fatalf("exit %d, stderr %q", code, stderr)
+		}
+	})
 	t.Run("sends the override on every write", func(t *testing.T) {
 		api := fakeProject(t, 10)
 		_, stderr, code := run(t, runOpts{Env: statsigEnv(srv), API: api}, applyArgs("--break-freeze", "--reason", "launch")...)

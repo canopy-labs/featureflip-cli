@@ -90,6 +90,7 @@ func TestContractDTOFieldsExist(t *testing.T) {
 		{Page[json.RawMessage]{}, "PublicFlagListItemPagedResult"},
 		{envelope{}, "PublicApiErrorEnvelope"},
 		{ChangeFreeze{}, "PublicChangeFreeze"},
+		{ApprovalRequired{}, "PublicApprovalRequired"},
 		{PlanLimits{}, "PublicPlanLimits"},
 		{Prerequisite{}, "PublicPrerequisiteDto"},
 		{SegmentCondition{}, "PublicSegmentConditionDto"},
